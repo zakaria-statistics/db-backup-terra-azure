@@ -1,0 +1,36 @@
+# Temporary files
+*.swp
+*.swo
+*.tmp
+*.bak
+
+# System files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+/tmp/
+
+# Terraform state files
+*.tfvars
+*.tfstate
+*.tfstate.*
+*.backup
+.terraform.lock.hcl
+
+# Terraform plan files
+*.tfplan
+
+# Crash logs
+crash.log
+
+# .terraform directory (provider plugins, modules, etc.)
+.terraform/
+
+# Sensitive files
+*.pem
+*.key
+*.env
+
+.vscode/

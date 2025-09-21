@@ -1,0 +1,49 @@
+#cloud-config
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+  - gnupg
+  - parted
+  - e2fsprogs
+  - postgresql-common
+
+runcmd:
+  - bash -lc 'set -euxo pipefail'
+
+  # PGDG repo & key
+  - bash -lc 'install -d /usr/share/keyrings'
+  - bash -lc 'curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg'
+  - bash -lc '. /etc/os-release; echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+
+  # Prevent default cluster; noninteractive installs
+  - bash -lc 'export DEBIAN_FRONTEND=noninteractive'
+  - bash -lc 'printf "create_main_cluster = false\n" > /etc/postgresql-common/createcluster.conf'
+  - bash -lc 'apt-get update'
+  - bash -lc '\''apt-get install -y \
+        -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" \
+        postgresql-common postgresql-17 postgresql-client-17'\''
+  
+  # Wait up to 60s for LUN0 to appear (handles Azure timing)
+  - bash -lc 'for i in {1..30}; do [ -e /dev/disk/azure/scsi1/lun0 ] && break; sleep 2; done'
+  - bash -lc '[ -e /dev/disk/azure/scsi1/lun0 ] || { echo "LUN0 missing"; exit 1; }'
+
+  # Prep & mount /mnt/pgdata
+  - bash -lc 'mkdir -p /mnt/pgdata'
+  - bash -lc 'blkid /dev/disk/azure/scsi1/lun0 || { parted -s /dev/disk/azure/scsi1/lun0 mklabel gpt mkpart primary ext4 0% 100% && mkfs.ext4 -F /dev/disk/azure/scsi1/lun0-part1; }'
+  - bash -lc 'UUID=$(blkid -s UUID -o value /dev/disk/azure/scsi1/lun0-part1); echo "UUID=${UUID} /mnt/pgdata ext4 defaults,nofail 0 2" >> /etc/fstab'
+  - bash -lc 'mount -a && chown -R postgres:postgres /mnt/pgdata'
+  - bash -lc 'mkdir -p /mnt/pgdata/wal-archive /mnt/pgdata/backups && chown -R postgres:postgres /mnt/pgdata'
+
+  # Create cluster on persistent disk, configure archiving, start
+  - bash -lc 'pg_createcluster --datadir /mnt/pgdata/17/main 17 main'
+  - bash -lc 'CONF=/etc/postgresql/17/main/postgresql.conf; \
+              sed -i "s/^#*wal_level.*/wal_level = '\''replica'\''/" "$CONF"; \
+              sed -i '\"'\"'s/^#*archive_mode.*/archive_mode = on/'\"'\"' "$CONF"; \
+              sed -i "s|^#*archive_command.*|archive_command = '\''test ! -f /mnt/pgdata/wal-archive/%f && cp %p /mnt/pgdata/wal-archive/%f'\''|" "$CONF"; \
+              grep -q '^archive_timeout' "$CONF" || echo "archive_timeout = 60s" >> "$CONF"'
+  - bash -lc 'systemctl enable --now postgresql'
+
+  # Sanity
+  - bash -lc 'sudo -u postgres psql -c "SHOW data_directory; SHOW archive_mode;" || true'
